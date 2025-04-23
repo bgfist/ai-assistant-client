@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能预约会议室 MCP 助手</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <header>
+        <h1>智能预约会议室</h1>
+    </header>
+    
+    <main>
+        <div class="chat-container">
+            <div class="chat-messages" id="chat-messages">
+                <div class="message bot">
+                    <div class="message-content">
+                        欢迎使用智能预约会议室助手！
+                    </div>
+                </div>
+            </div>
+            
+            <div class="chat-input">
+                <textarea id="user-input" placeholder="输入您的预约要求..."></textarea>
+                <button id="send-button">发送</button>
+            </div>
+        </div>
+        
+        <div class="tools-panel">
+            <h2>可用工具</h2>
+            <div class="tools-list" id="tools-list">
+                <div class="loading">加载中...</div>
+            </div>
+        </div>
+    </main>
+    
+    <script src="script.js"></script>
+</body>
+</html> 
