@@ -22,11 +22,9 @@ const __dirname = path.dirname(__filename);
 const userFilePath = path.join(__dirname, '../data/user.txt');
 const splitToken = '';
 let mcpClient: McpClient | null = null;
-let anthropicTools: any[] = [];
 let deepseekTools: any[] = [];
-// let aiClient: Anthropic;
 let aiClient: any = null;
-
+let cachedUserInfo: { [key: string]: {user:object, token: string} } = {};
 const app = express();
 app.use(express.json());
 const corsOptions = {
@@ -91,6 +89,42 @@ async function initMcpClient() {
   }
 }
 
+async function request(url: string, data: any) {
+  try {
+    const response = await axios.get(url, {
+      headers: {
+        Cookie: '__CLIENT_USER_TOKEN__=sso_061daa99b0cbf9b5b71bc2ffebccf9b589ed21b0'
+      },
+      params: data
+    });
+    console.log('url-------response', url, response.data);
+    return response.data;
+  } catch (error) {
+    console.error('请求失败:', error);
+    return {
+      data: {
+        error: (error as Error).message
+      }
+    }
+  }
+}
+
+async function getUserInfo({ code, appName }: { code: string, appName: string }) {
+  const res = await axios.get('https://sso.kakamobi.com/api/open/server/get-login-token.htm', {
+    params: {
+      code: code,
+      appName: appName
+    }
+  });
+  console.log('et-login-token', res.data);
+  const userInfo = res.data?.data;
+  return userInfo;
+}
+
+function cacheToken(userData: any) {
+
+}
+
 // 主页
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "../public/index.html"));
@@ -117,10 +151,31 @@ apiRouter.get("/tools", async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+const controllerMap = new Map<string, AbortController>();
 
+// 生成唯一的请求ID
+function generateRequestId(): string {
+  return Date.now().toString() + Math.random().toString(36).substring(2);
+}
 // API: 聊天请求
 // @ts-ignore
 apiRouter.post("/chat", async (req, res) => {
+  const { code } = req.body;
+  
+  if (!cachedUserInfo || !cachedUserInfo[code]) {
+    res.status(500).json({
+      success: false,
+      message: "用户信息获取失败"
+    });
+    return;
+  }
+  const userToken = cachedUserInfo[code].token;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  const requestId = generateRequestId();
+  const currentController = new AbortController();
+  controllerMap.set(requestId, currentController);
   try {
     console.log("收到聊天请求");
     const { message, history = [] } = req.body;
@@ -134,6 +189,9 @@ apiRouter.post("/chat", async (req, res) => {
     const systemMessage = [{
       role: "system",
       content: '当前日期时间：' + moment().format('YYYY-MM-DD HH:mm:ss')
+    }, {
+      role: "system",
+      content: '会议室的名称一般都是用汽车品牌命名的'
     }]
     // 构建消息历史
     const messages = [...systemMessage, ...history, { role: "user", content: message }];
@@ -142,98 +200,162 @@ apiRouter.post("/chat", async (req, res) => {
     // 调用AI
     console.log(`开始调用AI模型: ${config.ai.defaultModel}`);
 
+    // 发送思考状态
+    res.write(`data: ${JSON.stringify({ type: "thinking" })}\n\n`);
+
     const response = await aiClient.chat.completions.create({
       model: config.ai.defaultModel,
       messages,
       tools: deepseekTools,
-      stream: stream
+      stream: !stream
+    }, {
+      signal: currentController.signal
     });
-    fs.appendFile(userFilePath, JSON.stringify({ role: "user", content: message }), (err) => {
-      if (err) throw err;
-      console.log('The file has been saved 111!');
-    });
-
-    console.log("AI响应成功");
 
     const responseMsg = response.choices[0].message;
-    console.log(' responseMsg', responseMsg);
-    const hasToolUse = responseMsg.tool_calls && responseMsg.tool_calls.length > 0
+    const hasToolUse = responseMsg.tool_calls && responseMsg.tool_calls.length > 0;
 
     if (hasToolUse) {
-      // 处理所有工具调用
-      const toolResults = [];
+      // 发送工具调用开始状态
+      res.write(`data: ${JSON.stringify({
+        type: "tool_start",
+        toolCalls: responseMsg.tool_calls
+      })}\n\n`);
 
+      const toolResults = [];
       const content = responseMsg.tool_calls[0].function;
-      console.log(' responseMsg.tool_calls[0].function-----', content);
       const toolName = content.name;
-      const toolArgs = JSON.parse(content.arguments) as { [x: string]: unknown } | undefined;
-      console.log('toolArgs-----', toolArgs)
+      const toolArgs = JSON.parse(content.arguments);
+
       try {
-        // 调用MCP工具
-        if (!mcpClient) {
-          console.error("MCP客户端未初始化");
-          throw new Error("MCP客户端未初始化");
-        }
-        console.log(`开始调用MCP工具: ${toolName}`);
+        if (!mcpClient) throw new Error("MCP客户端未初始化");
+
         const toolResult = await mcpClient.callTool({
           name: toolName,
-          arguments: toolArgs,
+          arguments: { ...toolArgs, userToken },
         });
-        console.log(`工具返回结果: ${JSON.stringify(toolResult)}`);
 
-        toolResults.push({
+        // 发送工具调用结果
+        const toolCallResult = {
           name: toolName,
           result: toolResult,
-        });
+          args: toolArgs
+        };
+        res.write(`data: ${JSON.stringify({
+          type: "tool_call",
+          toolCall: toolCallResult
+        })}\n\n`);
+
+        toolResults.push(toolCallResult);
       } catch (error: any) {
-        console.error(`工具调用失败: ${toolName}`, error);
-        toolResults.push({
+        // 发送工具调用错误
+        const toolCallError = {
           name: toolName,
           error: error.message,
-        });
+          args: toolArgs
+        };
+        res.write(`data: ${JSON.stringify({
+          type: "tool_call",
+          toolCall: toolCallError
+        })}\n\n`);
+
+        toolResults.push(toolCallError);
       }
 
-      // 将工具结果发送回AI获取最终回复
-      console.log("开始获取AI最终回复");
+      // 发送工具调用结束状态
+      res.write(`data: ${JSON.stringify({ type: "tool_end" })}\n\n`);
+
       const finalResponse = await aiClient.chat.completions.create({
         model: config.ai.defaultModel,
         messages: [
           ...messages,
-          {
-            role: "user",
-            content: JSON.stringify(toolResults),
-          },
+          { role: "user", content: JSON.stringify(toolResults) },
         ],
         stream: stream,
-      });
-      console.log("获取AI最终回复成功");
-
-      const textResponse = finalResponse.choices?.[0]?.message?.content || '';
-
-      fs.appendFile(userFilePath, JSON.stringify({ role: "bot", response: textResponse, toolCalls: toolResults }), (err) => {
-        if (err) throw err;
-        console.log('The file has been saved 222!');
+      }, {
+        signal: currentController.signal
       });
 
-      res.json({
-        response: textResponse,
-        toolCalls: toolResults,
-      });
+      // 流式输出AI回复
+      for await (const chunk of finalResponse) {
+        const content = chunk.choices?.[0]?.delta?.content;
+        if (content) {
+          res.write(`data: ${JSON.stringify({
+            type: "message",
+            content: content
+          })}\n\n`);
+        }
+      }
     } else {
-      // 直接返回AI回复
-      const textResponse = response.choices?.[0]?.message?.content || ''
-      fs.appendFile(userFilePath, JSON.stringify({ role: "bot", response: textResponse, toolCalls: [] }), (err) => {
-        if (err) throw err;
-        console.log('The file has been saved 333!');
-      });
-      res.json({
-        response: textResponse,
-        toolCalls: [],
-      });
+      // 直接流式输出AI回复
+      const textResponse = responseMsg.content || '';
+      res.write(`data: ${JSON.stringify({
+        type: "message",
+        content: textResponse
+      })}\n\n`);
     }
+
+    // 结束响应
+    res.end();
+
   } catch (error: any) {
     console.error("聊天请求处理失败:", error);
-    res.status(500).json({ error: error.message });
+    if (error.name === 'AbortError') {
+      res.write(`data: ${JSON.stringify({
+        type: "error",
+        error: "请求已被取消"
+      })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({
+        type: "error",
+        error: error.message
+      })}\n\n`);
+    }
+    res.end();
+  } finally {
+    controllerMap.delete(requestId);
+  }
+});
+
+// @ts-ignore
+apiRouter.post("/abort", (req, res) => {
+  const { requestId } = req.body;
+  if (!requestId) {
+    return res.status(400).json({
+      success: false,
+      message: "缺少请求ID"
+    });
+  }
+  const currentController = controllerMap.get(requestId);
+  if (currentController) {
+    currentController.abort();
+    controllerMap.delete(requestId);
+    res.json({ success: true, message: "请求已终止" });
+  } else {
+    res.json({ success: false, message: "没有正在进行的请求" });
+  }
+});
+
+// @ts-ignore
+apiRouter.post("/auth", async (req, res) => {
+  const { code, appName } = req.body;
+  const userInfo = await getUserInfo({ code, appName });
+  console.log('userInfo------------', userInfo);
+  if (!userInfo) {
+    return res.status(400).json({
+      success: false,
+      message: "用户信息获取失败"
+    });
+  } else {
+    cachedUserInfo[code] = userInfo;
+    if (!mcpClient) throw new Error("MCP客户端未初始化");
+
+    const toolResult = await mcpClient.callTool({
+      name: 'initialize_room_infomation',
+      arguments: { userToken: userInfo.token },
+    });
+  
+    res.json({ success: true, message: toolResult });
   }
 });
 
