@@ -390,7 +390,7 @@ apiRouter.post("/call-tool", async (req, res) => {
 app.use("/api", apiRouter);
 
 // 启动服务器
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 8080;
 
 app.listen(PORT, () => {
   console.log(`Web客户端服务器已启动，地址: http://localhost:${PORT}`);

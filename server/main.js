@@ -1,0 +1,1 @@
+import '../dist/web-client.js';
