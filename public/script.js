@@ -4,6 +4,8 @@ const userInput = document.getElementById('user-input');
 const sendButton = document.getElementById('send-button');
 const toolsList = document.getElementById('tools-list');
 
+let authCode = '';
+
 // 消息历史
 let messageHistory = [];
 
@@ -395,7 +397,7 @@ async function sendMessage(message) {
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-                code: getUrlParam('code'),
+                code: authCode,
                 message,
                 history: messageHistory.slice(0, -1),
             }),
@@ -526,17 +528,27 @@ function getAllUrlParams() {
 document.addEventListener('DOMContentLoaded', () => {
     loadTools();
     userInput.focus();
-    
+
     // 示例：获取URL参数
     const urlParams = getAllUrlParams();
     console.log('URL参数:', urlParams);
-    fetch('/api/auth', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(urlParams),
-    });
+
+    fetch('https://sso.kakamobi.com/api/admin/OAuth/get-o-auth-code.htm', {
+        credentials: 'include' // 强制携带 Cookie
+    }).then(res => res.json()).then(data => data.data.value).then(code => {
+        authCode = code;
+        fetch('/api/auth', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                code,
+                appName: 'meeting'
+            }),
+        });
+    })
+
 });
 
 document.getElementById('stop').addEventListener('click', async (e) => {
