@@ -10,11 +10,21 @@ import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { config } from "./config.js";
 import { createAnthropicClient, createDeepseekClient } from "./utils.js";
-import { Anthropic } from "@anthropic-ai/sdk";
 import axios from 'axios'
 import cors from "cors";
 import moment from "moment";
-import fs from 'fs';
+// 导入聊天助手函数
+import {
+  sendSseMessage,
+  handleStreamResponse,
+  executeToolsInParallel,
+  addToolResultsToMessages,
+  sendErrorMessage,
+  ResponseMessage,
+  addAiResponseToMessages
+} from "./chat-helpers.js";
+import OpenAI from "openai";
+
 // 将userDataFilePath的声明移到__dirname声明之后
 // 获取当前文件的目录路径
 const __filename = fileURLToPath(import.meta.url);
@@ -23,8 +33,8 @@ const userFilePath = path.join(__dirname, '../data/user.txt');
 const splitToken = '';
 let mcpClient: McpClient | null = null;
 let deepseekTools: any[] = [];
-let aiClient: any = null;
-let cachedUserInfo: { [key: string]: {user:object, token: string} } = {};
+let aiClient: OpenAI | null = null;
+let cachedUserInfo: Record<string, { user: object; token: string; }> = {};
 const app = express();
 app.use(express.json());
 const corsOptions = {
@@ -161,7 +171,7 @@ function generateRequestId(): string {
 // @ts-ignore
 apiRouter.post("/chat", async (req, res) => {
   const { code } = req.body;
-  
+
   if (!cachedUserInfo || !cachedUserInfo[code]) {
     res.status(500).json({
       success: false,
@@ -169,6 +179,7 @@ apiRouter.post("/chat", async (req, res) => {
     });
     return;
   }
+
   const userToken = cachedUserInfo[code].token;
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -176,141 +187,94 @@ apiRouter.post("/chat", async (req, res) => {
   const requestId = generateRequestId();
   const currentController = new AbortController();
   controllerMap.set(requestId, currentController);
+
   try {
-    console.log("收到聊天请求");
-    const { message, history = [] } = req.body;
-    console.log(`用户消息: ${message}`);
-    console.log(`历史消息数量: ${history.length}`);
-    const stream = true;
+    const { message, history = [] } = req.body as { message: string; history: Array<OpenAI.ChatCompletionMessageParam> };
+    console.log(`收到用户消息: ${message}`);
+
     if (!message) {
       console.warn("请求中消息为空");
       return res.status(400).json({ error: "消息不能为空" });
     }
+
     const systemMessage = [{
-      role: "system",
+      role: "system" as const,
       content: '当前日期时间：' + moment().format('YYYY-MM-DD HH:mm:ss')
     }, {
-      role: "system",
+      role: "system" as const,
       content: '会议室的名称一般都是用汽车品牌命名的'
-    }]
+    }];
     // 构建消息历史
-    const messages = [...systemMessage, ...history, { role: "user", content: message }];
-    console.log(`准备发送到AI的消息总数: ${messages.length}`);
-
-    // 调用AI
-    console.log(`开始调用AI模型: ${config.ai.defaultModel}`);
+    let messages: Array<OpenAI.ChatCompletionMessageParam> = [...systemMessage, ...history, { role: "user", content: message }];
 
     // 发送思考状态
-    res.write(`data: ${JSON.stringify({ type: "thinking" })}\n\n`);
+    sendSseMessage(res, "thinking", {});
 
-    const response = await aiClient.chat.completions.create({
-      model: config.ai.defaultModel,
-      messages,
-      tools: deepseekTools,
-      stream: !stream
-    }, {
-      signal: currentController.signal
-    });
+    // 初始化状态
+    const maxRounds = 5;
+    let responseMsg: ResponseMessage = { content: '', tool_calls: [] };
+    let hasToolUse = false;
+    let toolExecutionRound = 0;
 
-    const responseMsg = response.choices[0].message;
-    const hasToolUse = responseMsg.tool_calls && responseMsg.tool_calls.length > 0;
+    do {
+      if (hasToolUse) {
+        console.log(`开始第 ${toolExecutionRound} 轮工具调用`);
 
-    if (hasToolUse) {
-      // 发送工具调用开始状态
-      res.write(`data: ${JSON.stringify({
-        type: "tool_start",
-        toolCalls: responseMsg.tool_calls
-      })}\n\n`);
+        if (!mcpClient) {
+          throw new Error("MCP客户端未初始化");
+        }
 
-      const toolResults = [];
-      const content = responseMsg.tool_calls[0].function;
-      const toolName = content.name;
-      const toolArgs = JSON.parse(content.arguments);
+        // 获取当前的工具调用
+        const toolCalls = responseMsg.tool_calls || [];
 
-      try {
-        if (!mcpClient) throw new Error("MCP客户端未初始化");
+        // 并行执行工具调用
+        const toolResults = await executeToolsInParallel(
+          toolCalls,
+          mcpClient!,
+          userToken,
+          res,
+          toolExecutionRound
+        );
 
-        const toolResult = await mcpClient.callTool({
-          name: toolName,
-          arguments: { ...toolArgs, userToken },
-        });
-
-        // 发送工具调用结果
-        const toolCallResult = {
-          name: toolName,
-          result: toolResult,
-          args: toolArgs
-        };
-        res.write(`data: ${JSON.stringify({
-          type: "tool_call",
-          toolCall: toolCallResult
-        })}\n\n`);
-
-        toolResults.push(toolCallResult);
-      } catch (error: any) {
-        // 发送工具调用错误
-        const toolCallError = {
-          name: toolName,
-          error: error.message,
-          args: toolArgs
-        };
-        res.write(`data: ${JSON.stringify({
-          type: "tool_call",
-          toolCall: toolCallError
-        })}\n\n`);
-
-        toolResults.push(toolCallError);
+        // 将工具结果添加到消息历史
+        messages = addToolResultsToMessages(toolResults, messages);
       }
 
-      // 发送工具调用结束状态
-      res.write(`data: ${JSON.stringify({ type: "tool_end" })}\n\n`);
-
-      const finalResponse = await aiClient.chat.completions.create({
+      // 创建AI请求
+      const aiResponse = await aiClient!.chat.completions.create({
         model: config.ai.defaultModel,
-        messages: [
-          ...messages,
-          { role: "user", content: JSON.stringify(toolResults) },
-        ],
-        stream: stream,
+        messages,
+        tools: deepseekTools,
+        stream: true // 始终使用流式输出
       }, {
         signal: currentController.signal
       });
 
-      // 流式输出AI回复
-      for await (const chunk of finalResponse) {
-        const content = chunk.choices?.[0]?.delta?.content;
-        if (content) {
-          res.write(`data: ${JSON.stringify({
-            type: "message",
-            content: content
-          })}\n\n`);
-        }
-      }
-    } else {
-      // 直接流式输出AI回复
-      const textResponse = responseMsg.content || '';
-      res.write(`data: ${JSON.stringify({
-        type: "message",
-        content: textResponse
-      })}\n\n`);
+      // 处理流式响应
+      const response = await handleStreamResponse(aiResponse, res);
+      responseMsg = response.responseMsg;
+      hasToolUse = response.hasToolUse;
+
+      messages = addAiResponseToMessages(responseMsg, messages);
+
+      toolExecutionRound++;
+
+    } while (hasToolUse && toolExecutionRound <= maxRounds);
+
+
+    // 如果达到最大轮数限制，发送提示信息
+    if (hasToolUse && toolExecutionRound > maxRounds) {
+      sendSseMessage(res, "message", {
+        content: "已达到最大工具调用轮数限制。"
+      });
     }
 
     // 结束响应
     res.end();
 
-  } catch (error: any) {
+  } catch (error) {
     console.error("聊天请求处理失败:", error);
-    if (error.name === 'AbortError') {
-      res.write(`data: ${JSON.stringify({
-        type: "error",
-        error: "请求已被取消"
-      })}\n\n`);
-    } else {
-      res.write(`data: ${JSON.stringify({
-        type: "error",
-        error: error.message
-      })}\n\n`);
-    }
+    sendErrorMessage(res, error);
     res.end();
   } finally {
     controllerMap.delete(requestId);
@@ -354,7 +318,7 @@ apiRouter.post("/auth", async (req, res) => {
       name: 'initialize_room_infomation',
       arguments: { userToken: userInfo.token },
     });
-  
+
     res.json({ success: true, message: toolResult });
   }
 });

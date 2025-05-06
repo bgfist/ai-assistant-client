@@ -90,14 +90,54 @@ main {
     font-size: 0.9rem;
 }
 
-.message.tool-call {
-    max-width: 95%;
-    margin: 0.5rem auto;
+/* 工具调用容器 */
+.tool-calls-container {
+    max-width: 98%;
+    margin: 1rem auto;
     background-color: #f8f9fa;
     border: 1px solid #e0e0e0;
     border-radius: 8px;
-    padding: 0.8rem;
+    overflow: hidden;
     box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+}
+
+.tool-round-header {
+    background-color: #e3f2fd;
+    color: #1565c0;
+    padding: 0.7rem 1rem;
+    font-weight: 500;
+    border-bottom: 1px solid #e0e0e0;
+    display: flex;
+    align-items: center;
+}
+
+.tool-round-icon {
+    margin-right: 0.5rem;
+    font-size: 1.1rem;
+}
+
+.tool-calls-list {
+    padding: 0.5rem;
+}
+
+.tool-round-status {
+    background-color: #e8f5e9;
+    color: #2e7d32;
+    padding: 0.5rem;
+    border-radius: 4px;
+    margin: 0.5rem auto;
+    text-align: center;
+    font-size: 0.9rem;
+}
+
+.message.tool-call {
+    max-width: 100%;
+    margin: 0.5rem 0;
+    background-color: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 0.8rem;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
 }
 
 .tool-call-header {
@@ -155,6 +195,29 @@ main {
 
 .tool-call-result .error {
     color: #e53935;
+}
+
+.tool-call-result .waiting {
+    color: #757575;
+    font-style: italic;
+    display: flex;
+    align-items: center;
+}
+
+.tool-call-result .waiting::after {
+    content: '';
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-left: 8px;
+    border: 2px solid #bbdefb;
+    border-radius: 50%;
+    border-top-color: #1976d2;
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
 }
 
 /* JSON 语法高亮 */
@@ -380,12 +443,12 @@ main {
     main {
         grid-template-columns: 1fr;
     }
-    
+
     .tools-panel {
         max-height: 300px;
     }
-    
+
     .message {
         max-width: 90%;
     }
-} 
+}

@@ -5,8 +5,9 @@ const sendButton = document.getElementById('send-button');
 const toolsList = document.getElementById('tools-list');
 
 let authCode = '';
+let toolContainerId = 10000;
 
-// 消息历史
+// 消息历史 - 改进的结构以支持多轮工具调用
 let messageHistory = [];
 
 // 聊天记录自动滚动
@@ -26,14 +27,19 @@ function addMessage(content, isUser = false) {
     messageDiv.appendChild(messageContent);
     chatMessages.appendChild(messageDiv);
 
-    // 记录历史消息
-    messageHistory.push({
-        role: isUser ? 'user' : 'assistant',
-        content: content,
-    });
-
     scrollToBottom();
     return messageDiv;
+}
+
+// 添加工具调用轮次状态消息
+function addToolRoundStatusMessage(status, toolContainerId) {
+    const statusDiv = document.createElement('div');
+    statusDiv.className = 'message system tool-round-status';
+    statusDiv.id = `tool-round-status-${toolContainerId}`;
+    statusDiv.innerHTML = status;
+    chatMessages.appendChild(statusDiv);
+    scrollToBottom();
+    return statusDiv;
 }
 
 // 添加"AI思考中"提示
@@ -47,99 +53,154 @@ function addThinkingIndicator() {
     return thinkingDiv;
 }
 
-// 添加工具调用信息到聊天窗口
-function addToolCallMessage(toolCall) {
-    const toolDiv = document.createElement('div');
-    toolDiv.className = 'message tool-call';
+// 创建工具调用容器 - 用于组织同一轮次的多个工具调用
+function createToolCallsContainer(toolContainerId, round) {
+    const existingContainer = document.getElementById(`tool-calls-${toolContainerId}`);
+    if (existingContainer) {
+        return existingContainer;
+    }
 
-    // 创建可折叠的标题
-    const toolHeader = document.createElement('div');
-    toolHeader.className = 'tool-call-header collapsible';
+    const containerDiv = document.createElement('div');
+    containerDiv.id = `tool-calls-${toolContainerId}`;
+    containerDiv.className = 'tool-calls-container';
 
-    // 根据工具调用结果添加成功/失败标识
-    const statusIcon = toolCall.error ? '❌' : '✅';
-    toolHeader.innerHTML = `<span class="tool-icon">🔧</span> <b>工具调用:</b> ${toolCall.name} <span class="status-icon">${statusIcon}</span> <span class="collapse-icon">▶</span>`;
+    // 添加轮次标题
+    const roundHeader = document.createElement('div');
+    roundHeader.className = 'tool-round-header';
+    roundHeader.innerHTML = `<span class="tool-round-icon">🔄</span> 工具调用轮次 #${round}`;
+    containerDiv.appendChild(roundHeader);
 
-    // 创建内容容器 (默认隐藏)
-    const toolContent = document.createElement('div');
-    toolContent.className = 'tool-call-content';
-    toolContent.style.display = 'none'; // 默认折叠
+    // 创建工具调用列表
+    const toolCallsList = document.createElement('div');
+    toolCallsList.className = 'tool-calls-list';
+    containerDiv.appendChild(toolCallsList);
 
-    // 添加参数信息
-    const toolInput = document.createElement('div');
-    toolInput.className = 'tool-call-input';
-    if (toolCall.args) {
+    chatMessages.appendChild(containerDiv);
+    scrollToBottom();
+    return containerDiv;
+}
+
+// 添加工具调用信息到聊天窗口 - 支持并行工具调用
+function addToolCallMessage(toolCall, toolContainerId, round) {
+    // 获取或创建当前轮次的工具调用容器
+    const container = createToolCallsContainer(toolContainerId, round);
+    const toolCallsList = container.querySelector('.tool-calls-list');
+
+    // 检查是否已存在此工具调用
+    let toolDiv = document.getElementById(`tool-call-${toolCall.id}`);
+
+    if (!toolDiv) {
+        // 创建新的工具调用元素
+        toolDiv = document.createElement('div');
+        toolDiv.id = `tool-call-${toolCall.id}`;
+        toolDiv.className = 'message tool-call';
+
+        // 创建可折叠的标题
+        const toolHeader = document.createElement('div');
+        toolHeader.className = 'tool-call-header collapsible';
+
+        // 初始状态为进行中
+        const statusIcon = '⏳';
+
+        toolHeader.innerHTML = `
+            <span class="tool-icon">🔧</span>
+            <b>工具调用:</b> ${toolCall.function.name}
+            <span class="status-icon" id="status-${toolCall.id}">${statusIcon}</span>
+            <span class="collapse-icon">▶</span>
+        `;
+
+        // 创建内容容器 (默认隐藏)
+        const toolContent = document.createElement('div');
+        toolContent.className = 'tool-call-content';
+        toolContent.style.display = 'none'; // 默认折叠
+
+        // 添加参数信息
+        const toolInput = document.createElement('div');
+        toolInput.className = 'tool-call-input';
         toolInput.innerHTML = `<b>参数:</b> <pre>${formatJSON(
-            toolCall.args
+            JSON.parse(toolCall.function.arguments)
         )}</pre>`;
-    } else {
-        toolInput.innerHTML = `<b>参数:</b> <pre>{}</pre>`;
-    }
-    toolContent.appendChild(toolInput);
+        toolContent.appendChild(toolInput);
 
-    // 添加结果信息
-    const toolResult = document.createElement('div');
-    toolResult.className = 'tool-call-result';
+        // 添加结果容器 (初始为等待中)
+        const toolResult = document.createElement('div');
+        toolResult.id = `result-${toolCall.id}`;
+        toolResult.className = 'tool-call-result';
+        toolResult.innerHTML = `<b>结果:</b> <div class="waiting">等待中...</div>`;
+        toolContent.appendChild(toolResult);
 
-    if (toolCall.error) {
-        toolResult.innerHTML = `<b>错误:</b> <span class="error">${toolCall.error}</span>`;
-    } else {
-        // 尝试解析并格式化结果
-        try {
-            let formattedResult = '';
-            const result = toolCall.result;
+        toolDiv.appendChild(toolHeader);
+        toolDiv.appendChild(toolContent);
+        toolCallsList.appendChild(toolDiv);
 
-            // 检查是否有content字段
-            if (result && result.content && Array.isArray(result.content)) {
-                // 提取text内容
-                const textItems = result.content
-                    .filter((item) => item.type === 'text')
-                    .map((item) => item.text);
-
-                if (textItems.length > 0) {
-                    try {
-                        // 尝试解析text内容中的JSON
-                        const parsedData = JSON.parse(textItems[0]);
-                        formattedResult = formatParsedResult(parsedData);
-                    } catch (e) {
-                        // 如果不是有效的JSON，直接显示文本
-                        formattedResult = textItems.join('<br>');
-                    }
-                } else {
-                    formattedResult = formatJSON(result);
-                }
+        // 添加折叠功能
+        toolHeader.addEventListener('click', () => {
+            toolHeader.classList.toggle('collapsed');
+            const icon = toolHeader.querySelector('.collapse-icon');
+            if (toolContent.style.display === 'none') {
+                toolContent.style.display = 'block';
+                icon.textContent = '▼';
             } else {
-                formattedResult = formatJSON(result);
+                toolContent.style.display = 'none';
+                icon.textContent = '▶';
             }
+        });
 
-            toolResult.innerHTML = `<b>结果:</b> <div class="formatted-result">${formattedResult}</div>`;
-        } catch (e) {
-            toolResult.innerHTML = `<b>结果:</b> <pre>${formatJSON(
-                toolCall.result || {}
-            )}</pre>`;
+        // 默认添加折叠状态
+        toolHeader.classList.add('collapsed');
+    }
+
+    // 如果有结果或错误，更新工具调用状态
+    if (toolCall.result !== undefined || toolCall.error !== undefined) {
+        // 更新状态图标
+        const statusIcon = document.getElementById(`status-${toolCall.id}`);
+        if (statusIcon) {
+            statusIcon.textContent = toolCall.error ? '❌' : '✅';
+        }
+
+        // 更新结果内容
+        const toolResult = document.getElementById(`result-${toolCall.id}`);
+        if (toolResult) {
+            if (toolCall.error) {
+                toolResult.innerHTML = `<b>错误:</b> <span class="error">${toolCall.error}</span>`;
+            } else {
+                // 尝试解析并格式化结果
+                try {
+                    let formattedResult = '';
+                    const result = toolCall.result;
+
+                    // 检查是否有content字段
+                    if (result && result.content && Array.isArray(result.content)) {
+                        // 提取text内容
+                        const textItems = result.content
+                            .filter((item) => item.type === 'text')
+                            .map((item) => item.text);
+
+                        if (textItems.length > 0) {
+                            try {
+                                // 尝试解析text内容中的JSON
+                                const parsedData = JSON.parse(textItems[0]);
+                                formattedResult = formatParsedResult(parsedData);
+                            } catch (e) {
+                                // 如果不是有效的JSON，直接显示文本
+                                formattedResult = textItems.join('<br>');
+                            }
+                        } else {
+                            formattedResult = formatJSON(result);
+                        }
+                    } else {
+                        formattedResult = formatJSON(result);
+                    }
+
+                    toolResult.innerHTML = `<b>结果:</b> <div class="formatted-result">${formattedResult}</div>`;
+                } catch (e) {
+                    toolResult.innerHTML = `<b>结果:</b> <pre>${formatJSON(
+                        toolCall.result || {}
+                    )}</pre>`;
+                }
+            }
         }
     }
-    toolContent.appendChild(toolResult);
-
-    toolDiv.appendChild(toolHeader);
-    toolDiv.appendChild(toolContent);
-    chatMessages.appendChild(toolDiv);
-
-    // 添加折叠功能
-    toolHeader.addEventListener('click', () => {
-        toolHeader.classList.toggle('collapsed');
-        const icon = toolHeader.querySelector('.collapse-icon');
-        if (toolContent.style.display === 'none') {
-            toolContent.style.display = 'block';
-            icon.textContent = '▼';
-        } else {
-            toolContent.style.display = 'none';
-            icon.textContent = '▶';
-        }
-    });
-
-    // 默认添加折叠状态
-    toolHeader.classList.add('collapsed');
 
     scrollToBottom();
     return toolDiv;
@@ -188,18 +249,17 @@ function formatParsedResult(data) {
                 <div class="result-item">
                     <div class="result-item-header">${index + 1}</div>
                     <div class="result-item-content">
-                        ${
-                            typeof item === 'object' && item !== null
-                                ? Object.entries(item)
-                                      .map(
-                                          ([key, value]) => `
+                        ${typeof item === 'object' && item !== null
+                            ? Object.entries(item)
+                                .map(
+                                    ([key, value]) => `
                                 <div class="result-property">
-                                    <strong>${key}:</strong> 
+                                    <strong>${key}:</strong>
                                     ${formatPropertyValue(value)}
                                 </div>`
-                                      )
-                                      .join('')
-                                : item
+                                )
+                                .join('')
+                            : item
                         }
                     </div>
                 </div>
@@ -218,7 +278,7 @@ function formatParsedResult(data) {
                 .map(
                     ([key, value]) => `
                 <div class="result-property">
-                    <strong>${key}:</strong> 
+                    <strong>${key}:</strong>
                     ${formatPropertyValue(value)}
                 </div>
             `
@@ -244,8 +304,7 @@ function formatPropertyValue(value) {
                 return `[${value.join(', ')}]`;
             }
             return `<span class="expandable-value" onclick="this.classList.toggle('expanded')">
-                [数组: ${
-                    value.length
+                [数组: ${value.length
                 }项] <span class="preview-content">${formatJSON(value)}</span>
             </span>`;
         } else {
@@ -258,11 +317,10 @@ function formatPropertyValue(value) {
                 return `{${keys.map((k) => `${k}: ${value[k]}`).join(', ')}}`;
             }
             return `<span class="expandable-value" onclick="this.classList.toggle('expanded')">
-                {对象: ${
-                    keys.length
+                {对象: ${keys.length
                 }个属性} <span class="preview-content">${formatJSON(
-                value
-            )}</span>
+                    value
+                )}</span>
             </span>`;
         }
     }
@@ -356,9 +414,8 @@ async function loadTools() {
                                     const nestedParamDiv =
                                         document.createElement('div');
                                     nestedParamDiv.className = 'nested-param';
-                                    nestedParamDiv.innerHTML = `<span class="param-name">${paramName}.${nestedName}</span>: ${
-                                        nestedInfo.description || nestedName
-                                    }`;
+                                    nestedParamDiv.innerHTML = `<span class="param-name">${paramName}.${nestedName}</span>: ${nestedInfo.description || nestedName
+                                        }`;
                                     nestedParamsDiv.appendChild(nestedParamDiv);
                                 });
 
@@ -381,11 +438,15 @@ async function loadTools() {
     }
 }
 
-// 发送消息到服务器
+// 发送消息到服务器 - 支持多轮工具调用和并行工具执行
 async function sendMessage(message) {
     try {
-        // 显示用户消息
-        addMessage(message, true);
+        // 显示用户消息并添加到历史记录
+        addMessage(message, true, true);
+        messageHistory.push({
+            role: 'user',
+            content: message
+        });
 
         // 显示思考中指示器
         const thinkingIndicator = addThinkingIndicator();
@@ -399,7 +460,7 @@ async function sendMessage(message) {
             body: JSON.stringify({
                 code: authCode,
                 message,
-                history: messageHistory.slice(0, -1),
+                history: messageHistory.slice(0, -1), // 不包括刚刚添加的用户消息
             }),
         });
 
@@ -409,13 +470,13 @@ async function sendMessage(message) {
             return;
         }
 
-        // 创建响应容器
-        let currentAIMessage = null;
-        let currentToolsUsedDiv = null;
-        let currentToolsCompletedDiv = null;
-
+        // 处理流式响应
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
+
+        let currentRound = 0;
+        let pendingAiResponse = null;    // 等待中的AI响应
+        let toolResults = [];            // 工具调用结果
 
         while (true) {
             const { done, value } = await reader.read();
@@ -430,59 +491,94 @@ async function sendMessage(message) {
                 const data = JSON.parse(line.slice(5));
 
                 if (data.type === 'thinking') {
-                    // 思考状态，可以更新思考中提示
+                    // 思考状态，保持思考中提示
                     continue;
-                } else {
-                    // 移除思考中指示器
+                } else if (thinkingIndicator) {
+                    // 收到非思考状态的消息，移除思考中提示
                     thinkingIndicator.remove();
                 }
 
-                if (data.type === 'tool_start' && data.toolCalls) {
-                    // 工具调用开始
-                    if (!currentToolsUsedDiv) {
-                        currentToolsUsedDiv = document.createElement('div');
-                        currentToolsUsedDiv.className = 'message system';
-                        currentToolsUsedDiv.textContent = `AI 正在使用 ${data.toolCalls.length} 个工具来回答您的问题...`;
-                        chatMessages.appendChild(currentToolsUsedDiv);
-                        scrollToBottom();
+                // 处理工具调用开始
+                if (data.type === 'tool_start') {
+                    toolContainerId++;
+                    currentRound++;
+
+                    // 添加工具调用轮次状态消息
+                    const statusMessage = `<span class="tool-round-icon">🔄</span> AI 正在使用 ${data.toolCalls.length} 个工具${currentRound > 1 ? ' (轮次 #' + currentRound + ')' : ''}...`;
+                    addToolRoundStatusMessage(statusMessage, toolContainerId);
+
+                    messageHistory.push({
+                        role: 'assistant',
+                        content: pendingAiResponse?.querySelector('.message-content').innerHTML || '',
+                        tool_calls: data.toolCalls
+                    });
+
+                    // 预创建所有工具调用的占位符
+                    for (const toolCall of data.toolCalls) {
+                        addToolCallMessage(toolCall, toolContainerId, currentRound);
                     }
+
+                    pendingAiResponse = null;
+                    toolResults = [];
                 }
 
+                // 处理工具调用结果
                 if (data.type === 'tool_call') {
-                    // 显示工具调用
-                    addToolCallMessage(data.toolCall);
-                    scrollToBottom();
+                    // 更新工具调用状态和结果
+                    addToolCallMessage(data.toolCall, toolContainerId, currentRound);
+
+                    // 保存工具调用结果，用于后续添加到历史记录
+                    toolResults.push(data.toolCall);
                 }
 
+                // 处理工具调用轮次结束
                 if (data.type === 'tool_end') {
-                    // 工具调用结束
-                    if (!currentToolsCompletedDiv) {
-                        currentToolsCompletedDiv =
-                            document.createElement('div');
-                        currentToolsCompletedDiv.className = 'message system';
-                        currentToolsCompletedDiv.textContent = `工具使用完成，AI 正在生成最终回复...`;
-                        chatMessages.appendChild(currentToolsCompletedDiv);
+                    const statusDiv = document.getElementById(`tool-round-status-${toolContainerId}`);
+
+                    // 更新状态消息
+                    statusDiv.innerHTML = `<span class="tool-round-icon">✅</span> 工具调用完成${currentRound > 1 ? ' (轮次 #' + currentRound + ')' : ''}，AI 正在处理结果...`;
+
+                    // 添加工具结果消息
+                    for (const toolResult of toolResults) {
+                        messageHistory.push({
+                            role: 'tool',
+                            tool_call_id: toolResult.id,
+                            content: JSON.stringify(toolResult.result || toolResult.error || {})
+                        });
+                    }
+                }
+
+                // 处理AI消息
+                if (data.type === 'message') {
+                    // 创建新的消息元素
+                    if (!pendingAiResponse) {
+                        pendingAiResponse = addMessage(data.content);
+                    } else {
+                        // 否则更新现有消息
+                        const messageContent = pendingAiResponse.querySelector('.message-content');
+                        messageContent.appendChild(document.createTextNode(data.content));
+                        messageContent.innerHTML = formatMessage(messageContent.innerHTML);
+
                         scrollToBottom();
                     }
                 }
 
-                if (data.type === 'message') {
-                    // AI回复内容
-                    if (!currentAIMessage) {
-                        currentAIMessage = addMessage('');
-                    }
-                    const messageContent =
-                        currentAIMessage.querySelector('.message-content');
-                    messageContent.appendChild(
-                        document.createTextNode(data.content)
-                    );
-                    messageContent.innerHTML = formatMessage(
-                        messageContent.innerHTML
-                    );
-                    scrollToBottom();
+                // 处理错误
+                if (data.type === 'error') {
+                    addMessage(`错误: ${data.error}`);
                 }
             }
         }
+
+        // 完成所有处理后，确保最终AI响应被正确记录到历史中
+        if (pendingAiResponse) {
+            const finalContent = pendingAiResponse.querySelector('.message-content').innerHTML;
+            messageHistory.push({
+                role: 'assistant',
+                content: finalContent
+            });
+        }
+
     } catch (error) {
         console.error('发送消息出错:', error);
         document.querySelector('.thinking')?.remove();
@@ -551,8 +647,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
 });
 
-document.getElementById('stop').addEventListener('click', async (e) => {
-    const response = await fetch('/api/abort', {
+document.getElementById('stop').addEventListener('click', async () => {
+    await fetch('/api/abort', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',

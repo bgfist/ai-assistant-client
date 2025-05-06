@@ -20,7 +20,7 @@ export interface Config {
 
 export const config: Config = {
   mcp: {
-    serverUrl: process.env.MCP_SERVER_URL || 'http://ai-work-assistance-mcp.default:8080/sse', // 'https://mcp-server.mucang.cn/sse'
+    serverUrl: process.env.MCP_SERVER_URL || (process.env.NODE_ENV === 'production' ? 'http://ai-work-assistance-mcp.default:8080/sse' : 'https://mcp-server.mucang.cn/sse'), // 
   },
   ai: {
     // API密钥优先级: OpenAI > Groq > Anthropic
@@ -34,4 +34,4 @@ export const config: Config = {
     deepseekApiKey: process.env.DEEPSEEK_API_KEY || 'sk-ee832f0dde384bfc9b62701d0d11c8e2',
     deepseekApiUrl: process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com',
   },
-}; 
+};
