@@ -241,6 +241,7 @@ apiRouter.post("/chat", async (req, res) => {
       }
 
       // 创建AI请求
+      // @ts-ignore
       const aiResponse = await aiClient!.chat.completions.create({
         model: config.ai.defaultModel,
         messages,
