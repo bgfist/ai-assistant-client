@@ -9,7 +9,7 @@ import { fileURLToPath } from "url";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { config } from "./config.js";
-import { createAnthropicClient, createDeepseekClient } from "./utils.js";
+import { createAnthropicClient, createDeepseekClient, createQwenClient } from "./utils.js";
 import axios from 'axios'
 import cors from "cors";
 import moment from "moment";
@@ -90,7 +90,7 @@ async function initMcpClient() {
     });
     // 创建Anthropic客户端
     // aiClient = createAnthropicClient(config);
-    aiClient = createDeepseekClient(config);
+    aiClient = createQwenClient(config);
 
     console.log("MCP客户端和工具已初始化完成");
   } catch (error) {
@@ -245,6 +245,8 @@ apiRouter.post("/chat", async (req, res) => {
         model: config.ai.defaultModel,
         messages,
         tools: deepseekTools,
+        parallel_tool_calls: true,
+        enable_thinking: false,
         stream: true // 始终使用流式输出
       }, {
         signal: currentController.signal

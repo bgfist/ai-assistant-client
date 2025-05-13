@@ -67,3 +67,18 @@ export function createDeepseekClient(config: Config) {
     throw new Error("未配置API密钥");
   }
 }
+
+export function createQwenClient(config: Config) {
+  let apiKey, baseURL;
+
+  if (config.ai.qwenApiKey) {
+    apiKey = config.ai.qwenApiKey;
+    baseURL = config.ai.qwenApiUrl;
+    return new OpenAI({
+      apiKey,
+      baseURL,
+    });
+  } else {
+    throw new Error("未配置API密钥");
+  }
+}
