@@ -197,12 +197,18 @@ apiRouter.post("/chat", async (req, res) => {
       return res.status(400).json({ error: "消息不能为空" });
     }
 
+    // 手动设置 UTC+8 偏移（单位：分钟）
+    const shanghaiTime = moment().utcOffset(480).format('YYYY-MM-DD HH:mm:ss');
+
     const systemMessage = [{
       role: "system" as const,
-      content: '当前日期时间：' + moment().format('YYYY-MM-DD HH:mm:ss')
+      content: '当前日期时间：' + shanghaiTime
     }, {
       role: "system" as const,
       content: '会议室的名称一般都是用汽车品牌命名的'
+    }, {
+      role: "system" as const,
+      content: '如果工具调用需要token，就用abc就行'
     }];
     // 构建消息历史
     let messages: Array<OpenAI.ChatCompletionMessageParam> = [...systemMessage, ...history, { role: "user", content: message }];
